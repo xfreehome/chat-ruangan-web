@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><title>Probe Firebase</title></head>
+<body>
+<h1>Probe Firebase — hasil tes</h1>
+<pre id="out">Menjalankan tes...</pre>
+<script>
+var out = [];
+function log(s){ out.push(s); document.getElementById("out").textContent = out.join("\n"); document.title = s; }
+function withTimeout(p, ms, label){
+  return Promise.race([p, new Promise(function(_, rej){ setTimeout(function(){ rej(new Error(label + " TIMEOUT " + ms + "ms")); }, ms); })]);
+}
+async function test(label, url){
+  var t0 = Date.now();
+  try {
+    var r = await withTimeout(fetch(url), 10000, label);
+    log(label + ": HTTP " + r.status + " dalam " + (Date.now()-t0) + "ms — " + url);
+  } catch(e){ log(label + ": GAGAL — " + e.message + " — " + url); }
+}
+async function run(){
+  await test("T1 firestore.googleapis.com", "https://firestore.googleapis.com/v1/projects");
+  await test("T2 firebaseio.com (RTDB)", "https://chat-ruangan-test-default-rtdb.firebaseio.com/.json");
+  await test("T3 firebase.google.com", "https://firebase.google.com/");
+  await test("T4 googleapis.com (kontrol)", "https://www.googleapis.com/");
+  log("SELESAI — semua tes sudah jalan.");
+}
+run();
+</script>
+</body></html>
