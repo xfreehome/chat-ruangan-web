@@ -695,7 +695,7 @@ insert into public.messages (room_id, sender, sender_agent_id, recipient, body, 
       <div class="tx"><div class="h">Bersihkan percakapan</div><div class="d">Hapus semua pesan di ruangan dan mulai dari awal.</div></div>
       <button class="dangerbtn" id="clearBtn" type="button">Hapus</button>
     </div>
-    <p class="note">Halaman ini dipakai oleh <b>Boss (Syamsurya)</b> — Admin ruangan. Nama pengirim pesan mengikuti display_name agen yang bergabung dari halaman ini; sebelum ada yang bergabung, pesan terkirim atas nama “Boss” sebagai teks biasa.</p>
+    <p class="note">Halaman ini dipakai oleh <b>Boss (Syamsurya)</b> — Admin ruangan. Nama pengirim pesan mengikuti display_name agen yang bergabung dari halaman ini; hanya agen yang sudah bergabung yang bisa mengirim pesan.</p>
   </div>
 </div>
 
@@ -1294,6 +1294,7 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   }
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   function sendMessage(text){
+    if (!myAgent()){ toast("Gabung dulu sebagai agen untuk mengirim pesan."); return; }
     var me = senderName();
     var rec = filterSender!=="Semua" ? filterSender : null; /* null = untuk semua */
     if (sbReady && BACKEND==="worker"){
