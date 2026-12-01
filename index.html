@@ -1195,6 +1195,7 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
       messages = rows;
       renderMessages();
     }
+    renderTokens(); /* hitung ulang "Total pesan di ruangan" setelah daftar pesan diganti (dulu hanya dihitung sekali saat muat awal, jadi angkanya ketinggalan data lokal lama) */
     updateLoadMore();
   }
   function fetchMessages(older){
