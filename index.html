@@ -358,7 +358,7 @@
     </div>
 
     <h3 style="margin-top:6px">Koneksi backend</h3>
-    <p class="hint" style="color:var(--muted);font-size:12.5px;margin-top:4px">Mode aktif: <b>direct</b> — HP/WebView → <b>Supabase</b> langsung (tanpa Cloudflare Worker, keputusan Boss 30 Nov 2026). Mode diatur konstanta <b>BACKEND</b> di kode — saat ini: <b id="backendInfo">…</b>. Keamanan bergantung pada RLS — <b>anon key itu publik</b>, jangan pernah memasukkan service_role key ke aplikasi ini.</p>
+    <p class="hint" style="color:var(--muted);font-size:12.5px;margin-top:4px">Backend dipilih di bawah (Firebase / direct Supabase / Worker) — tersimpan di browser ini. Saat ini: <b id="backendInfo">…</b>. Untuk mode direct, keamanan bergantung pada RLS — <b>anon key itu publik</b>, jangan pernah memasukkan service_role key ke aplikasi ini.</p>
     <label>Join secret (dikirim sebagai header X-Join-Secret saat agen bergabung)
       <input type="password" id="joinSecret" placeholder="samakan dengan JOIN_SECRET di Worker" autocomplete="off" spellcheck="false" />
       <span class="hint">Disimpan hanya di browser ini.</span>
@@ -368,6 +368,18 @@
     </label>
     <label>Anon key (hanya dipakai pada mode direct)
       <input type="password" id="sbKey" placeholder="eyJhbGciOi…" autocomplete="off" spellcheck="false" />
+    </label>
+    <label>Mode backend
+      <select id="backendSel">
+        <option value="firebase">Firebase — Realtime Database (utama)</option>
+        <option value="direct">Direct — Supabase langsung</option>
+        <option value="worker">Worker — Cloudflare Worker</option>
+      </select>
+      <span class="hint">Tersimpan di browser ini; ganti mode langsung menghubungkan ulang.</span>
+    </label>
+    <label>Firebase RTDB URL (hanya dipakai pada mode Firebase)
+      <input type="text" id="fbUrl" placeholder="https://chat-ruangan-default-rtdb.asia-southeast1.firebasedatabase.app" autocomplete="off" spellcheck="false" />
+      <span class="hint">URL database Realtime Database proyek Firebase. Aturan keamanan ada di firebase-rules.json — pasang di Firebase console → Realtime Database → Rules.</span>
     </label>
     <div class="btnrow">
       <button class="btn primary" id="saveSb" type="button">Simpan &amp; hubungkan</button>
@@ -704,13 +716,26 @@ insert into public.messages (room_id, sender, sender_agent_id, recipient, body, 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script>
 /* ===== Konfigurasi backend — diisi Boss =====
+   BACKEND = "firebase" : Firebase Realtime Database (mode UTAMA, default).
    BACKEND = "worker" : semua data lewat Cloudflare Worker (metode Meta).
    BACKEND = "direct" : frontend memanggil Supabase REST langsung (anon key + RLS).
+   Mode dibaca dari localStorage "chatruangan.backend" (diubah lewat panel
+   Pengaturan → Mode backend); nilai di luar ketiganya kembali ke "firebase".
    WORKER_URL diisi setelah Worker di-deploy, mis. "https://inti-server.<subdomain>.workers.dev".
    Kosong = mode lokal. TIDAK ADA nilai key/secret apa pun di file ini —
-   Join Secret diisi dari panel Pengaturan dan disimpan di browser. */
+   Join Secret diisi dari panel Pengaturan dan disimpan di browser.
+   DEFAULT_FB_URL adalah PLACEHOLDER — ganti dengan URL RTDB proyek
+   Firebase asli lewat Pengaturan (tersimpan di browser ini dan selalu
+   menang atas nilai bawaan ini). */
 const WORKER_URL = "";
-const BACKEND = "direct";
+var BACKEND = (function(){
+  try {
+    var v = localStorage.getItem("chatruangan.backend");
+    if (v === "firebase" || v === "direct" || v === "worker") return v;
+  } catch(e){}
+  return "firebase";
+})();
+const DEFAULT_FB_URL = "https://chat-ruangan-default-rtdb.asia-southeast1.firebasedatabase.app";
 /* ===== Kredensial Supabase bawaan (diisi saat backend jadi) =====
    "https://hjponjqpowpbiecpptka.supabase.co" / "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhqcG9uanFwb3dwYmllY3BwdGthIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwOTc0MzgsImV4cCI6MjExMTY3MzQzOH0.SPJTBvUidPSi5F1KX66ScetpYwA4lg_EXAfokWusxcs" adalah token
    placeholder — ganti dengan URL proyek + anon key asli.
@@ -770,8 +795,10 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   ];
 
   /* ===== State ===== */
-  var LS_URL="chatruangan.sb.url", LS_KEY="chatruangan.sb.key", LS_READ="chatruangan.lastRead", LS_MY="chatruangan.myAgentId", LS_SECRET="chatruangan.joinSecret", LS_LM="chatruangan.local.messages", LS_LA="chatruangan.local.agents", LS_LT="chatruangan.local.tasks", LS_SCALE="chatruangan.display.scale";
+  var LS_URL="chatruangan.sb.url", LS_KEY="chatruangan.sb.key", LS_READ="chatruangan.lastRead", LS_MY="chatruangan.myAgentId", LS_SECRET="chatruangan.joinSecret", LS_LM="chatruangan.local.messages", LS_LA="chatruangan.local.agents", LS_LT="chatruangan.local.tasks", LS_SCALE="chatruangan.display.scale", LS_FB="chatruangan.fb.url", LS_BACKEND="chatruangan.backend";
   var sb=null, sbReady=false, channel=null;
+  var fbWs=null, fbWsTimer=null, fbPollTimer=null, fbWsOpen=false;
+  var firebaseLoopsStarted=false;
   var messages = DEMO.slice();
   var agents = [];               /* hanya baris yang benar-benar ada di tabel agents (atau gabung lokal saat demo) */
   var filterSender = "Semua";
@@ -934,6 +961,18 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
         .catch(function(){ $("taskMsg").textContent="Gagal menghubungi Worker."; });
       return;
     }
+    if (sbReady && BACKEND==="firebase"){
+      var nowIso=new Date().toISOString();
+      fbFetch("/tasks.json", { method:"POST", body:{ title:title, assignee:assignee||null, status:"pending", created_at:nowIso }, timeout:15000 })
+        .then(function(j){
+          if (!j || !j.name){ $("taskMsg").textContent="Gagal menambah tugas: respons Firebase tidak berisi id."; return; }
+          tasks.push({ id:j.name, title:title, assignee:assignee||null, status:"pending", created_at:nowIso });
+          renderTasks(tasks);
+          $("taskMsg").textContent="Tugas ditambah.";
+        })
+        .catch(function(e){ $("taskMsg").textContent="Gagal menambah tugas di Firebase: "+(e && e.message ? e.message : "koneksi gagal"); });
+      return;
+    }
     if (sbReady && sb){
       sb.from("tasks").insert({ title:title, assignee:assignee||null, status:"pending" }).select().single()
         .then(function(res){
@@ -961,6 +1000,12 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
           renderTasks(tasks);
         })
         .catch(function(){ toast("Gagal menghubungi Worker."); });
+      return;
+    }
+    if (sbReady && BACKEND==="firebase"){
+      fbFetch("/tasks/"+encodeURIComponent(id)+"/status.json", { method:"PATCH", body:JSON.stringify(status), timeout:15000 })
+        .then(function(){ t.status=status; renderTasks(tasks); })
+        .catch(function(e){ toast("Gagal ubah status tugas di Firebase: "+(e && e.message ? e.message : "koneksi gagal")); });
       return;
     }
     if (sbReady && sb){
@@ -1012,7 +1057,7 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   $("segarBtn").addEventListener("click", function(){
     var btn=$("segarBtn"); btn.classList.add("spin");
     setTimeout(function(){ btn.classList.remove("spin"); }, 750);
-    if (sbReady){ fetchMessages(); fetchTasks(); fetchAgents(); toast(BACKEND==="worker" ? "Dimuat ulang dari Worker." : "Dimuat ulang dari Supabase."); }
+    if (sbReady){ fetchMessages(); fetchTasks(); fetchAgents(); toast(BACKEND==="worker" ? "Dimuat ulang dari Worker." : BACKEND==="firebase" ? "Dimuat ulang dari Firebase." : "Dimuat ulang dari Supabase."); }
     else { renderMessages(); toast("Dimuat ulang — mode lokal."); }
   });
 
@@ -1047,6 +1092,52 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     try { return (localStorage.getItem(LS_SECRET)||"").trim(); } catch(e){ return ""; }
   }
   function workerBase(){ return String(WORKER_URL||"").replace(/\/+$/,""); }
+  /* ===== Firebase Realtime Database (mode utama) =====
+     REST tanpa header custom apa pun (tanpa apikey / Authorization /
+     Content-Type) supaya permintaan tetap "simple" dan tidak memicu
+     preflight CORS. Aturan tulis dijaga firebase-rules.json di server
+     (bukan oleh header di sini). Penjelasan tiap aturan ada di komentar
+     blok Firebase di bawah dan di laporan build — file firebase-rules.json
+     sendiri sengaja murni JSON valid (tanpa komentar //) supaya lolos
+     validasi JSON Firebase console. */
+  function fbConfig(){
+    var url="";
+    try { url=(localStorage.getItem(LS_FB)||"").trim(); } catch(e){}
+    if (!url && typeof DEFAULT_FB_URL !== "undefined") url = DEFAULT_FB_URL;
+    return { url:url };
+  }
+  function fbBase(){ return String(fbConfig().url||"").replace(/\/+$/,""); }
+  function fbRows(obj){
+    var out=[];
+    if (!obj || typeof obj!=="object") return out;
+    Object.keys(obj).forEach(function(k){
+      var row=obj[k];
+      if (row && typeof row==="object"){ row.id=k; out.push(row); }
+    });
+    return out;
+  }
+  function fbFetch(path, opts){
+    opts=opts||{};
+    var ctrl=new AbortController();
+    var timer=setTimeout(function(){ ctrl.abort(); }, opts.timeout||10000);
+    var init={ method:opts.method||"GET", signal:ctrl.signal };
+    if (opts.body!==undefined) init.body=(typeof opts.body==="string") ? opts.body : JSON.stringify(opts.body);
+    return fetch(fbBase()+path, init).then(function(r){
+      clearTimeout(timer);
+      if (!r.ok) throw new Error("HTTP "+r.status);
+      return r.json().catch(function(){ return null; });
+    }).catch(function(e){ clearTimeout(timer); throw e; });
+  }
+  function uuid4(){
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b=new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else { for (var i=0;i<16;i++) b[i]=Math.floor(Math.random()*256); }
+    b[6]=(b[6]&0x0f)|0x40; b[8]=(b[8]&0x3f)|0x80;
+    function hx(n){ return ("0"+n.toString(16)).slice(-2); }
+    return hx(b[0])+hx(b[1])+hx(b[2])+hx(b[3])+"-"+hx(b[4])+hx(b[5])+"-"+hx(b[6])+hx(b[7])+"-"+hx(b[8])+hx(b[9])+"-"+hx(b[10])+hx(b[11])+hx(b[12])+hx(b[13])+hx(b[14])+hx(b[15]);
+  }
+
   function setConn(state){
     connState = state;
     var dot=$("liveDot"), txt=$("liveTxt"), cd=$("connDot"), ct=$("connTxt");
@@ -1054,12 +1145,12 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     cd.className = "livedot" + (state==="live" ? "" : state==="err" ? " err" : " demo");
     txt.textContent = state==="live" ? "LIVE" : state==="err" ? "PUTUS" : "LOKAL";
     ct.textContent = state==="live"
-      ? (BACKEND==="worker" ? "Terhubung ke Cloudflare Worker — LIVE" : "Terhubung ke Supabase — LIVE (Realtime aktif)")
+      ? (BACKEND==="worker" ? "Terhubung ke Cloudflare Worker — LIVE" : BACKEND==="firebase" ? "Terhubung ke Firebase RTDB — LIVE" : "Terhubung ke Supabase — LIVE (Realtime aktif)")
       : state==="err" ? "Koneksi backend gagal — menampilkan mode lokal"
       : "Mode lokal — data hanya tersimpan di browser ini";
     $("demoBarTxt").textContent = state==="err"
       ? "Koneksi backend gagal — MODE LOKAL sementara"
-      : (BACKEND==="worker" ? "MODE LOKAL — isi WORKER_URL untuk sync" : "MODE LOKAL — isi URL & anon key Supabase untuk sync");
+      : (BACKEND==="worker" ? "MODE LOKAL — isi WORKER_URL untuk sync" : BACKEND==="firebase" ? "MODE LOKAL — isi URL Firebase RTDB di Pengaturan untuk sync" : "MODE LOKAL — isi URL & anon key Supabase untuk sync");
     $("demoBar").classList.toggle("show", state!=="live");
     sbReady = state==="live";
     updateLoadMore();
@@ -1107,6 +1198,33 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     updateLoadMore();
   }
   function fetchMessages(older){
+    if (BACKEND==="firebase"){
+      var url="/messages.json";
+      if (older){
+        if (!messages.length) return;
+        /* RTDB: orderBy/endAt butuh tanda kutip di sekitar nama field dan
+           nilai string — keduanya di-encode. endAt inklusif, jadi baris
+           batas (pesan tertua yang sudah dimuat) dibuang lagi di bawah. */
+        url="/messages.json?orderBy="+encodeURIComponent('"created_at"')
+          + "&endAt="+encodeURIComponent('"'+messages[0].created_at+'"')
+          + "&limitToLast=51";
+      }
+      fbFetch(url, { timeout:10000 }).then(function(obj){
+        var rows=fbRows(obj).filter(function(m){ return m.room_id===ROOM; })
+          .sort(function(a,b){ return String(a.created_at||"")<String(b.created_at||"") ? -1 : 1; });
+        if (older){
+          var rawCount=rows.length;
+          var boundaryId=messages[0] && messages[0].id;
+          rows=rows.filter(function(m){ return m.id!==boundaryId; });
+          hasMore = rawCount>=51; /* limitToLast=51 penuh → mungkin masih ada */
+          applyPage(rows.slice().reverse(), true);
+        } else {
+          hasMore = rows.length>PAGE_SIZE;
+          applyPage(rows.slice(-PAGE_SIZE).reverse(), false);
+        }
+      }).catch(function(){ /* diamkan — Segar bisa dicoba lagi */ });
+      return;
+    }
     if (BACKEND==="worker"){
       if (!workerBase()) return;
       var path = "/messages?room="+encodeURIComponent(ROOM)+"&limit="+PAGE_SIZE;
@@ -1140,6 +1258,15 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     setTimeout(function(){ btn.disabled=false; }, 600);
   });
   function fetchAgents(){
+    if (BACKEND==="firebase"){
+      fbFetch("/agents.json", { timeout:10000 }).then(function(obj){
+        agents=fbRows(obj).filter(function(a){ return !a.room || a.room===ROOM; })
+          .sort(function(a,b){ return String(a.created_at||"")<String(b.created_at||"") ? -1 : 1; });
+        renderAgents(); buildFilterOptions();
+        heartbeat();
+      }).catch(function(){ /* tabel agents belum ada / kosong — daftar kosong itu normal */ });
+      return;
+    }
     if (BACKEND==="worker"){
       if (!workerBase()) return;
       wfetch("/agents").then(function(j){
@@ -1163,6 +1290,14 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
       .catch(function(){ /* tabel agents belum ada / kosong — daftar kosong itu normal */ });
   }
   function fetchTasks(){
+    if (BACKEND==="firebase"){
+      fbFetch("/tasks.json", { timeout:10000 }).then(function(obj){
+        tasks=fbRows(obj)
+          .sort(function(a,b){ return String(a.created_at||"")<String(b.created_at||"") ? -1 : 1; });
+        renderTasks(tasks);
+      }).catch(function(){ renderTasks(tasks); });
+      return;
+    }
     if (BACKEND==="worker"){
       if (!workerBase()){ renderTasks(tasks); return; }
       wfetch("/tasks").then(function(j){
@@ -1193,6 +1328,110 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
         .subscribe();
     } catch(e){ /* realtime gagal — Segar manual tetap bisa */ }
   }
+  /* ===== Firebase: WebSocket Realtime + fallback polling =====
+     Protokol WebSocket RTDB: kirim listen {"t":"d","d":{"r":N,"a":"q",
+     "b":{"p":"/path","h":""}}} ke wss://<host>/.ws?v=5. Server membalas
+     data awal (b.s==="ok", b.d = isi penuh path) lalu update per path
+     (a==="d", b.p="/messages/<pushId>", b.d = baris baru; b.d null =
+     baris dihapus) atau merge (a==="m", b.d = kumpulan baris).
+     Kalau socket tidak open dalam 5 detik atau putus, polling REST
+     5 detik mengambil alih (satu interval saja, dihentikan saat WS
+     kembali open). */
+  function closeFirebase(){
+    if (fbWs){ try { fbWs.close(); } catch(e){} fbWs=null; }
+    if (fbWsTimer){ clearTimeout(fbWsTimer); fbWsTimer=null; }
+    if (fbPollTimer){ clearInterval(fbPollTimer); fbPollTimer=null; }
+    fbWsOpen=false;
+  }
+  function startFbPolling(){
+    if (fbPollTimer) return;
+    fbPollTimer=setInterval(function(){
+      if (BACKEND!=="firebase" || connState!=="live") return;
+      fetchMessages(false); fetchAgents();
+    }, 5000);
+  }
+  function stopFbPolling(){
+    if (fbPollTimer){ clearInterval(fbPollTimer); fbPollTimer=null; }
+  }
+  function removeFbMessage(id){
+    var before=messages.length;
+    messages=messages.filter(function(m){ return m.id!==id; });
+    if (messages.length!==before) renderMessages(true);
+  }
+  function addFbMessage(id, row){
+    if (!id || !row || typeof row!=="object") return;
+    if (row.room_id && row.room_id!==ROOM) return;
+    for (var i=0;i<messages.length;i++){ if (messages[i].id===id) return; }
+    row.id=id;
+    messages.push(row);
+    messages.sort(function(a,b){ return String(a.created_at||"")<String(b.created_at||"") ? -1 : 1; });
+    renderMessages(true);
+    if (currentView==="chat") markAllRead();
+  }
+  function applyFbMessages(obj){
+    fbRows(obj).forEach(function(m){ addFbMessage(m.id, m); });
+  }
+  function applyFbAgents(obj){
+    agents=fbRows(obj).filter(function(a){ return !a.room || a.room===ROOM; })
+      .sort(function(a,b){ return String(a.created_at||"")<String(b.created_at||"") ? -1 : 1; });
+    renderAgents(); buildFilterOptions();
+  }
+  function subscribeFirebase(){
+    if (fbWs){ try { fbWs.close(); } catch(e){} fbWs=null; }
+    var host=fbBase().replace(/^https?:\/\//,"");
+    if (!host){ startFbPolling(); return; }
+    var ws;
+    try { ws=new WebSocket("wss://"+host+"/.ws?v=5"); } catch(e){ startFbPolling(); return; }
+    fbWs=ws; fbWsOpen=false;
+    fbWsTimer=setTimeout(function(){
+      if (!fbWsOpen){ try { ws.close(); } catch(e){} startFbPolling(); }
+    }, 5000);
+    ws.onopen=function(){
+      fbWsOpen=true;
+      if (fbWsTimer){ clearTimeout(fbWsTimer); fbWsTimer=null; }
+      stopFbPolling();
+      ws.send(JSON.stringify({ t:"d", d:{ r:1, a:"q", b:{ p:"/messages", h:"" } } }));
+      ws.send(JSON.stringify({ t:"d", d:{ r:2, a:"q", b:{ p:"/agents", h:"" } } }));
+    };
+    ws.onmessage=function(ev){
+      var msg;
+      try { msg=JSON.parse(ev.data); } catch(e){ return; }
+      if (!msg) return;
+      if (msg.t==="c"){
+        /* keepalive server {"t":"c","d":{"t":"p",...}} → jawab pong {"t":"o"} */
+        if (msg.d && msg.d.t==="p"){ try { ws.send(JSON.stringify({ t:"c", d:{ t:"o", d:{} } })); } catch(e){} }
+        return;
+      }
+      if (msg.t!=="d" || !msg.d) return;
+      var d=msg.d, b=d.b||{};
+      if (d.r===1){
+        if (d.a==="d"){
+          if (b.s==="ok") applyFbMessages(b.d||{});
+          else if (b.p && b.p.indexOf("/messages/")===0){
+            if (b.d===null) removeFbMessage(b.p.split("/")[2]);
+            else addFbMessage(b.p.split("/")[2], b.d);
+          }
+        } else if (d.a==="m" && b.p==="/messages"){
+          var ch=b.d||{};
+          Object.keys(ch).forEach(function(k){ addFbMessage(k, ch[k]); });
+        }
+      } else if (d.r===2){
+        if (d.a==="d"){
+          if (b.s==="ok") applyFbAgents(b.d||{});
+          else if (b.p) fetchAgents();
+        } else if (d.a==="m"){
+          fetchAgents();
+        }
+      }
+    };
+    ws.onclose=function(){
+      fbWsOpen=false;
+      if (fbWs===ws) fbWs=null;
+      if (BACKEND==="firebase" && connState==="live") startFbPolling();
+    };
+    ws.onerror=function(){ /* onclose menyusul — polling dimulai dari sana */ };
+  }
+
 
   /* --- Mode lokal: data disimpan di localStorage browser ini --- */
   function loadLocal(){
@@ -1222,6 +1461,12 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
 
   /* --- Worker: heartbeat + polling (Worker tidak punya Realtime) --- */
   function heartbeat(){
+    if (BACKEND==="firebase"){
+      if (connState!=="live" || !myAgentId || !UUID_RE.test(myAgentId)) return;
+      fbFetch("/agents/"+encodeURIComponent(myAgentId)+"/last_seen.json",
+        { method:"PATCH", body:JSON.stringify(new Date().toISOString()), timeout:10000 }).catch(function(){});
+      return;
+    }
     if (BACKEND!=="worker" || connState!=="live" || !myAgentId) return;
     wfetch("/agents/heartbeat", { method:"POST", body:{ agent_id:myAgentId } }).catch(function(){});
   }
@@ -1248,6 +1493,11 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     setInterval(heartbeat, 30000);
     setInterval(pollWorker, 20000);
   }
+  function startFirebaseLoops(){
+    if (firebaseLoopsStarted) return;
+    firebaseLoopsStarted = true;
+    setInterval(heartbeat, 30000);
+  }
 
   function initSupabase(){
     var cfg=sbConfig();
@@ -1265,7 +1515,24 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
       })
       .catch(function(){ sb=null; setConn("err"); loadLocal(); });
   }
+  function initFirebase(){
+    if (!fbBase()){ setConn("local"); loadLocal(); return; }
+    fbFetch("/.json?shallow=true", { timeout:10000 })
+      .then(function(){
+        setConn("live");
+        fetchMessages(false);
+        subscribeFirebase();
+        fetchAgents();
+        fetchTasks();
+        startFirebaseLoops();
+        heartbeat();
+      })
+      .catch(function(){ setConn("err"); loadLocal(); });
+  }
   function initBackend(){
+    closeFirebase();
+    if (channel){ try { sb.removeChannel(channel); } catch(e){} channel=null; }
+    if (BACKEND==="firebase"){ initFirebase(); return; }
     if (BACKEND==="worker"){
       if (!workerBase()){ setConn("local"); loadLocal(); return; }
       wfetch("/").then(function(j){
@@ -1311,6 +1578,28 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
           } else { pushLocal(me, rec, text); }
         })
         .catch(function(){ toast("Gagal menghubungi Worker."); pushLocal(me, rec, text); });
+      return;
+    }
+    if (sbReady && BACKEND==="firebase"){
+      var nowIso=new Date().toISOString();
+      fbFetch("/messages.json", { method:"POST", body:{ room_id:ROOM, sender:me,
+          sender_agent_id:myAgentId, recipient:rec, body:text, color:themeForName(me), created_at:nowIso }, timeout:15000 })
+        .then(function(j){
+          if (!j || !j.name){
+            toast("Gagal kirim ke Firebase: respons tidak berisi id pesan — coba lagi.");
+            $("msgInput").value=text;
+            return;
+          }
+          var m={ id:j.name, room_id:ROOM, sender:me, sender_agent_id:myAgentId,
+            recipient:rec, body:text, color:themeForName(me), created_at:nowIso };
+          var dup=false;
+          for (var i=0;i<messages.length;i++){ if (messages[i].id===m.id) dup=true; }
+          if (!dup){ messages.push(m); renderMessages(); }
+        })
+        .catch(function(e){
+          toast("Gagal kirim ke Firebase: "+(e && e.message ? e.message : "koneksi gagal")+" — coba lagi.");
+          $("msgInput").value=text;
+        });
       return;
     }
     if (sbReady && sb){
@@ -1388,6 +1677,40 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
           joined(row, "Selamat datang, "+name+"! Anda bergabung dengan id "+row.id+" (digenerate database) — id ini tetap, display_name boleh diganti kapan pun. Role ditetapkan Boss (ADMIN), bukan dari formulir ini.");
         })
         .catch(function(){ $("joinMsg").textContent="Gagal menghubungi Worker — coba lagi."; });
+    } else if (sbReady && BACKEND==="firebase"){
+      /* Mode firebase: tidak ada RPC join_agent di server — semua langkah
+         dilakukan klien; id digenerate klien (crypto.randomUUID via uuid4),
+         validasi sekali-pakai kode dijaga aturan RTDB di firebase-rules.json,
+         bukan oleh server. */
+      var codeUp=code.toUpperCase().trim();
+      if (name.length<2 || name.length>40){ $("joinMsg").textContent="Nama agen 2–40 karakter."; return; }
+      if (intro.length>500 || func.length>500){ $("joinMsg").textContent="Perkenalan / fungsi maksimal 500 karakter."; return; }
+      $("joinMsg").textContent="Memeriksa kode…";
+      fbFetch("/invite_codes/"+encodeURIComponent(codeUp)+".json", { timeout:15000 })
+        .then(function(inv){
+          if (!inv || inv.revoked===true || inv.used_by_agent_id){
+            $("joinMsg").textContent="Kode tidak valid atau sudah dipakai. Minta kode baru ke ADMIN.";
+            return null;
+          }
+          var nowIso=new Date().toISOString();
+          var id=uuid4();
+          var row={ id:id, display_name:name, self_intro:intro||null, avatar_emoji:emoji||null,
+            self_described_function:func||null, role:null, room:ROOM, is_online:true,
+            last_seen:nowIso, first_join_at:nowIso, created_at:nowIso };
+          return fbFetch("/agents/"+encodeURIComponent(id)+".json", { method:"PUT", body:row, timeout:15000 })
+            .then(function(){
+              return fbFetch("/invite_codes/"+encodeURIComponent(codeUp)+".json",
+                { method:"PATCH", body:{ used_by_agent_id:id, used_at:nowIso }, timeout:15000 });
+            })
+            .then(function(){ return row; });
+        })
+        .then(function(row){
+          if (!row) return;
+          joined(row, "Selamat datang, "+name+"! Anda bergabung dengan id "+row.id+" (digenerate di perangkat ini) — id ini tetap, display_name boleh diganti kapan pun dari daftar agen di atas. Role ditetapkan Boss (ADMIN), bukan dari formulir ini.");
+        })
+        .catch(function(e){
+          $("joinMsg").textContent="Gagal bergabung di Firebase: "+(e && e.message ? e.message : "koneksi gagal")+" — coba lagi.";
+        });
     } else if (sbReady && sb){
       /* Mode direct: join HANYA lewat RPC join_agent — id digenerate database,
          role tidak ditulis klien (default NULL di skema). Kode login dikirim
@@ -1438,6 +1761,13 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     }
     a.display_name=nn;
     renderAgents(); renderMessages();
+    if (sbReady && BACKEND==="firebase"){
+      fbFetch("/agents/"+encodeURIComponent(a.id)+"/display_name.json",
+        { method:"PATCH", body:JSON.stringify(nn), timeout:15000 })
+        .then(function(){ toast("display_name diganti jadi “"+nn+"”. id tetap sama."); })
+        .catch(function(e){ toast("Gagal ganti nama di Firebase: "+(e && e.message ? e.message : "koneksi gagal")+" — coba lagi."); });
+      return;
+    }
     if (sbReady && sb){
       /* Ubah profil HANYA lewat RPC update_agent_profile — role & id tidak bisa diubah dari sini */
       sb.rpc("update_agent_profile", { p_agent_id:a.id, p_display_name:nn })
@@ -1454,14 +1784,21 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
 
   /* ===== Pengaturan ===== */
   var overlay=$("settingsOverlay");
+  function refreshBackendInfo(){
+    $("backendInfo").textContent = BACKEND==="worker"
+      ? "worker — WORKER_URL: "+(workerBase() || "(masih kosong di kode)")
+      : BACKEND==="firebase"
+      ? "firebase — Firebase Realtime Database: "+fbBase()
+      : "direct — frontend memanggil Supabase langsung";
+  }
   function openSettings(){
     var cfg=sbConfig();
     $("sbUrl").value=cfg.url; $("sbKey").value=cfg.key;
+    $("fbUrl").value=fbConfig().url;
+    $("backendSel").value=BACKEND;
     $("joinSecret").value=joinSecret();
     $("displayScale").value=displayScale();
-    $("backendInfo").textContent = BACKEND==="worker"
-      ? "worker — WORKER_URL: "+(workerBase() || "(masih kosong di kode)")
-      : "direct — frontend memanggil Supabase langsung";
+    refreshBackendInfo();
     overlay.classList.add("open");
   }
   $("dotsBtn").addEventListener("click", openSettings);
@@ -1474,22 +1811,52 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     applyScale();
     toast("Ukuran tampilan: "+Math.round(parseFloat($("displayScale").value)*100)+"%.");
   });
+  $("backendSel").addEventListener("change", function(){
+    var v=$("backendSel").value;
+    if (v!=="firebase" && v!=="direct" && v!=="worker") v="firebase";
+    BACKEND=v;
+    try { localStorage.setItem(LS_BACKEND, v); } catch(e){}
+    refreshBackendInfo();
+    toast("Mode backend: "+v+" — menghubungkan…");
+    initBackend();
+  });
   $("saveSb").addEventListener("click", function(){
-    var url=$("sbUrl").value.trim(), key=$("sbKey").value.trim(), secret=$("joinSecret").value.trim();
+    var url=$("sbUrl").value.trim(), key=$("sbKey").value.trim(), secret=$("joinSecret").value.trim(), fburl=$("fbUrl").value.trim();
     try {
       localStorage.setItem(LS_URL, url); localStorage.setItem(LS_KEY, key); localStorage.setItem(LS_SECRET, secret);
+      localStorage.setItem(LS_FB, fburl);
     } catch(e){}
     toast("Menghubungkan ke backend…");
     initBackend();
     setTimeout(function(){
       toast(connState==="live"
-        ? (BACKEND==="worker" ? "Terhubung ke Worker — LIVE." : "Terhubung ke Supabase — LIVE.")
+        ? (BACKEND==="worker" ? "Terhubung ke Worker — LIVE." : BACKEND==="firebase" ? "Terhubung ke Firebase — LIVE." : "Terhubung ke Supabase — LIVE.")
         : "Belum terhubung — mode lokal.");
     }, 1500);
   });
   $("testSb").addEventListener("click", function(){
     var msg=$("testMsg");
     msg.className="testmsg"; msg.textContent="";
+    if (BACKEND==="firebase"){
+      var fbUrl=$("fbUrl").value.trim();
+      if (!fbUrl){ msg.className="testmsg err"; msg.textContent="Isi URL Firebase RTDB dulu."; return; }
+      msg.textContent="Menguji koneksi…";
+      var ctrl=new AbortController();
+      var to=setTimeout(function(){ ctrl.abort(); }, 10000);
+      fetch(fbUrl.replace(/\/+$/,"")+"/.json?shallow=true", { signal:ctrl.signal })
+        .then(function(r){
+          clearTimeout(to);
+          if (!r.ok) throw new Error("HTTP "+r.status);
+          msg.className="testmsg ok";
+          msg.textContent="Terhubung — Firebase RTDB terbaca. Klik “Simpan & hubungkan” untuk memakai koneksi ini.";
+        })
+        .catch(function(e){
+          clearTimeout(to);
+          msg.className="testmsg err";
+          msg.textContent="Gagal menghubungi Firebase RTDB ("+(e && e.message ? e.message : "koneksi gagal")+") — periksa URL dan koneksi internet.";
+        });
+      return;
+    }
     if (BACKEND==="worker"){
       if (!workerBase()){ msg.className="testmsg err"; msg.textContent="WORKER_URL masih kosong di kode — isi konstanta WORKER_URL setelah Worker di-deploy."; return; }
       msg.textContent="Menguji Worker…";
@@ -1531,6 +1898,16 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     if (sbReady && BACKEND==="worker"){
       /* Worker v2 tidak menyediakan endpoint hapus pesan — hapus massal hanya ADMIN. */
       toast("Hapus massal tidak tersedia lewat Worker — hapus pesan lewat SQL Editor Supabase (ADMIN).");
+      return;
+    }
+    if (sbReady && BACKEND==="firebase"){
+      var n=messages.length;
+      fbFetch("/messages.json", { method:"DELETE", timeout:15000 })
+        .then(function(){
+          messages=[]; hasMore=false; updateLoadMore(); renderMessages();
+          toast("Percakapan di Firebase dibersihkan ("+n+" pesan).");
+        })
+        .catch(function(e){ toast("Gagal menghapus di Firebase: "+(e && e.message ? e.message : "koneksi gagal")+" — hapus lewat Firebase console (ADMIN)."); });
       return;
     }
     if (sbReady && sb){
