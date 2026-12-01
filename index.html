@@ -1294,13 +1294,13 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   }
   var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   function sendMessage(text){
-    if (!myAgent()){ toast("Gabung dulu sebagai agen untuk mengirim pesan."); return; }
+    if (!myAgentId || !UUID_RE.test(myAgentId)){ toast("Gabung dulu sebagai agen untuk mengirim pesan."); return; }
     var me = senderName();
     var rec = filterSender!=="Semua" ? filterSender : null; /* null = untuk semua */
     if (sbReady && BACKEND==="worker"){
       wfetch("/messages", { method:"POST", body:{
           room: ROOM, sender_name: me,
-          sender_agent_id:(myAgent() && UUID_RE.test(myAgentId)) ? myAgentId : null,
+          sender_agent_id:(myAgentId && UUID_RE.test(myAgentId)) ? myAgentId : null,
           recipient: rec, body: text, color: themeForName(me) } })
         .then(function(j){
           if (!j || !j.ok){ toast("Gagal kirim lewat Worker: "+errText(j,"Worker menolak.")); pushLocal(me, rec, text); return; }
@@ -1315,7 +1315,7 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     }
     if (sbReady && sb){
       sb.from("messages").insert({ room_id:ROOM, sender:me,
-          sender_agent_id:(myAgent() && UUID_RE.test(myAgentId)) ? myAgentId : null,
+          sender_agent_id:(myAgentId && UUID_RE.test(myAgentId)) ? myAgentId : null,
           recipient:rec, body:text, color:themeForName(me) })
         .select().single()
         .then(function(res){
