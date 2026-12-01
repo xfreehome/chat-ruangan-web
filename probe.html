@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8"><title>Probe Supabase</title></head>
+<body>
+<h1>Probe Supabase — hasil tes</h1>
+<pre id="out">Menjalankan tes...</pre>
+<script>
+var URL = "https://hjponjqpowpbiecpptka.supabase.co";
+var KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhqcG9uanFwb3dwYmllY3BwdGthIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwOTc0MzgsImV4cCI6MjExMTY3MzQzOH0.SPJTBvUidPSi5F1KX66ScetpYwA4lg_EXAfokWusxcs";
+var out = [];
+function log(s){ out.push(s); document.getElementById("out").textContent = out.join("\n"); document.title = s; }
+function withTimeout(p, ms, label){
+  return Promise.race([p, new Promise(function(_, rej){ setTimeout(function(){ rej(new Error(label + " TIMEOUT " + ms + "ms")); }, ms); })]);
+}
+async function run(){
+  var t0;
+  // T1: fetch dengan header apikey (butuh preflight CORS)
+  try {
+    t0 = Date.now();
+    var r1 = await withTimeout(fetch(URL + "/rest/v1/messages?select=id&limit=1", {headers: {apikey: KEY, Authorization: "Bearer " + KEY}}), 10000, "T1");
+    var j1 = await r1.text();
+    log("T1 header-apikey: HTTP " + r1.status + " dalam " + (Date.now()-t0) + "ms, isi: " + j1.slice(0,120));
+  } catch(e){ log("T1 header-apikey: GAGAL — " + e.message); }
+  // T2: fetch tanpa header, apikey di query (tanpa preflight)
+  try {
+    t0 = Date.now();
+    var r2 = await withTimeout(fetch(URL + "/rest/v1/messages?select=id&limit=1&apikey=" + KEY), 10000, "T2");
+    var j2 = await r2.text();
+    log("T2 query-apikey: HTTP " + r2.status + " dalam " + (Date.now()-t0) + "ms, isi: " + j2.slice(0,120));
+  } catch(e){ log("T2 query-apikey: GAGAL — " + e.message); }
+  // T3: WebSocket realtime
+  try {
+    t0 = Date.now();
+    await new Promise(function(res, rej){
+      var ws = new WebSocket("wss://hjponjqpowpbiecpptka.supabase.co/realtime/v1/websocket?apikey=" + KEY + "&vsn=1");
+      var done = false;
+      ws.onopen = function(){ if(!done){ done=true; log("T3 websocket: TERBUKA dalam " + (Date.now()-t0) + "ms"); ws.close(); res(); } };
+      ws.onerror = function(){ if(!done){ done=true; rej(new Error("T3 websocket: ERROR")); } };
+      setTimeout(function(){ if(!done){ done=true; try{ws.close();}catch(e){} rej(new Error("T3 websocket: TIMEOUT 10000ms")); } }, 10000);
+    });
+  } catch(e){ log(e.message); }
+  log("SELESAI — semua tes sudah jalan.");
+}
+run();
+</script>
+</body></html>
