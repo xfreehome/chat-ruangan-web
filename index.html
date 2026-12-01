@@ -52,6 +52,9 @@
   .segar.spin svg{animation:spin .7s linear}
   @keyframes spin{to{transform:rotate(360deg)}}
   @media (prefers-reduced-motion: reduce){ .segar.spin svg{animation:none} }
+  /* Tombol Segar mengambang di tampilan Chat — supaya tidak perlu scroll jauh
+     ke atas untuk mencapai tombol Segar di bar atas. */
+  .segar-float{position:fixed;right:12px;bottom:150px;z-index:30;padding:9px 14px;min-height:44px}
 
   h1{font-size:27px;font-weight:800;letter-spacing:-.01em;padding:16px 4px 12px}
 
@@ -292,6 +295,10 @@
         <input id="msgInput" type="text" placeholder="Tulis pesan..." aria-label="Tulis pesan" autocomplete="off" maxlength="2000" />
         <button type="submit" class="sendbtn">Kirim</button>
       </form>
+      <button type="button" class="segar segar-float" id="segarBtnFloat" aria-label="Segarkan pesan">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        <em>Segar</em>
+      </button>
     </section>
 
     <!-- ===== TOKEN ===== -->
@@ -1054,12 +1061,13 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   $("bellBtn").addEventListener("click", function(){ markAllRead(); switchView("chat"); toast("Semua pesan ditandai sudah dibaca."); });
 
   /* ===== Segar ===== */
-  $("segarBtn").addEventListener("click", function(){
-    var btn=$("segarBtn"); btn.classList.add("spin");
-    setTimeout(function(){ btn.classList.remove("spin"); }, 750);
+  function doSegar(btn){
+    if (btn){ btn.classList.add("spin"); setTimeout(function(){ btn.classList.remove("spin"); }, 750); }
     if (sbReady){ fetchMessages(); fetchTasks(); fetchAgents(); toast(BACKEND==="worker" ? "Dimuat ulang dari Worker." : BACKEND==="firebase" ? "Dimuat ulang dari Firebase." : "Dimuat ulang dari Supabase."); }
     else { renderMessages(); toast("Dimuat ulang — mode lokal."); }
-  });
+  }
+  $("segarBtn").addEventListener("click", function(){ doSegar($("segarBtn")); });
+  $("segarBtnFloat").addEventListener("click", function(){ doSegar($("segarBtnFloat")); });
 
   /* ===== Backend: Worker (metode Meta) / Direct (Supabase) / Lokal =====
      BACKEND & WORKER_URL diatur di blok konfigurasi di atas script ini.
@@ -1354,6 +1362,19 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
   function stopFbPolling(){
     if (fbPollTimer){ clearInterval(fbPollTimer); fbPollTimer=null; }
   }
+  /* Pulih otomatis: Chrome di HP membekukan WebSocket + timer saat tab latar /
+     HP tidur — socket bisa mati diam-diam tanpa onclose, sehingga pesan baru
+     tidak muncul sampai refresh manual. fbHeal dipanggil saat tab kembali
+     aktif / jaringan kembali; fbWatchdog memeriksa socket tiap 15 detik. */
+  function fbHeal(){
+    if (BACKEND!=="firebase" || connState!=="live") return;
+    if (!fbWs || fbWs.readyState===3){ subscribeFirebase(); }
+    fetchMessages(false); fetchAgents();
+  }
+  function fbWatchdog(){
+    if (BACKEND!=="firebase" || connState!=="live") return;
+    if (!fbWs || fbWs.readyState===3){ subscribeFirebase(); fetchMessages(false); fetchAgents(); }
+  }
   function removeFbMessage(id){
     var before=messages.length;
     messages=messages.filter(function(m){ return m.id!==id; });
@@ -1498,6 +1519,11 @@ const DEFAULT_SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
     if (firebaseLoopsStarted) return;
     firebaseLoopsStarted = true;
     setInterval(heartbeat, 30000);
+    setInterval(fbWatchdog, 15000);
+    document.addEventListener("visibilitychange", function(){
+      if (document.visibilityState==="visible") fbHeal();
+    });
+    window.addEventListener("online", function(){ fbHeal(); });
   }
 
   function initSupabase(){
